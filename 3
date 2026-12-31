@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>전국 아파트 실거래가 (최근 3개월 · 4층 이상)</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --accent: #eab308; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif; background: var(--bg); color: var(--text); padding: 20px; line-height: 1.5; }
+    .container { max-width: 1100px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 10px; margin-bottom: 24px; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
+    h1 { font-size: 1.5rem; color: var(--accent); }
+    .badge { font-size: 0.8rem; background: rgba(234, 179, 8, 0.15); color: var(--accent); padding: 4px 10px; border-radius: 20px; }
+    .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    select, input { width: 100%; padding: 10px 12px; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; font-size: 0.95rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .stat-card { background: var(--card); padding: 16px; border-radius: 10px; border: 1px solid var(--border); }
+    .stat-label { font-size: 0.85rem; color: var(--muted); }
+    .stat-val { font-size: 1.4rem; font-weight: 700; margin-top: 4px; color: var(--text); }
+    .chart-box { background: var(--card); padding: 20px; border-radius: 10px; border: 1px solid var(--border); margin-bottom: 20px; height: 320px; }
+    .table-wrap { background: var(--card); border-radius: 10px; border: 1px solid var(--border); overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { color: var(--muted); font-weight: 600; background: rgba(15, 23, 42, 0.4); }
+    .price { color: var(--accent); font-weight: 700; }
+    .empty { text-align: center; padding: 40px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>전국 아파트 실거래가 대시보드</h1>
+        <p style="color:var(--muted); font-size:0.9rem; margin-top:4px;">최근 3개월 거래 · 4층 이상 · 해제 거래 제외</p>
+      </div>
+      <span class="badge" id="updatedAt">업데이트 확인 중...</span>
+    </header>
+
+    <div class="controls">
+      <select id="sidoSelect"></select>
+      <select id="gugunSelect"></select>
+      <input type="text" id="searchInput" placeholder="단지명 또는 법정동 검색...">
+    </div>
+
+    <div class="stats">
+      <div class="stat-card"><div class="stat-label">조회 거래건수</div><div class="stat-val" id="statCount">-</div></div>
+      <div class="stat-card"><div class="stat-label">평균 거래가</div><div class="stat-val" id="statAvg">-</div></div>
+      <div class="stat-card"><div class="stat-label">최고 거래가</div><div class="stat-val" id="statMax">-</div></div>
+    </div>
+
+    <div class="chart-box"><canvas id="priceChart"></canvas></div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>계약일</th><th>법정동</th><th>단지명</th><th>전용면적(㎡)</th><th>층</th><th>거래금액</th></tr>
+        </thead>
+        <tbody id="tableBody"><tr><td colspan="6" class="empty">데이터를 불러오는 중입니다...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    let regionsData = {}, currentRecords = [], chartInstance = null;
+
+    const formatPrice = (man) => {
+      const eok = Math.floor(man / 10000);
+      const rem = man % 10000;
+      if (eok > 0 && rem > 0) return `${eok}억 ${rem.toLocaleString()}만`;
+      if (eok > 0) return `${eok}억`;
+      return `${rem.toLocaleString()}만`;
+    };
+
+    async function init() {
+      try {
+        const res = await fetch('data/regions.json');
+        const meta = await res.json();
+        document.getElementById('updatedAt').textContent = `업데이트: ${meta.updated_at}`;
+        regionsData = meta.regions;
+
+        const sidoEl = document.getElementById('sidoSelect');
+        Object.keys(regionsData).forEach(sido => {
+          sidoEl.innerHTML += `<option value="${sido}">${sido}</option>`;
+        });
+        sidoEl.addEventListener('change', updateGugun);
+        document.getElementById('gugunSelect').addEventListener('change', loadRegionData);
+        document.getElementById('searchInput').addEventListener('input', render);
+        updateGugun();
+      } catch (e) {
+        document.getElementById('tableBody').innerHTML = `<tr><td colspan="6" class="empty">아직 수집된 데이터가 없습니다. GitHub '행동' 탭에서 워크플로를 먼저 실행해 주세요.</td></tr>`;
+      }
+    }
+
+    function updateGugun() {
+      const sido = document.getElementById('sidoSelect').value;
+      const gugunEl = document.getElementById('gugunSelect');
+      gugunEl.innerHTML = '';
+      Object.entries(regionsData[sido]).forEach(([code, name]) => {
+        gugunEl.innerHTML += `<option value="${code}">${name}</option>`;
+      });
+      loadRegionData();
+    }
+
+    async function loadRegionData() {
+      const code = document.getElementById('gugunSelect').value;
+      const res = await fetch(`data/${code}.json`);
+      currentRecords = await res.json();
+      render();
+    }
+
+    function render() {
+      const q = document.getElementById('searchInput').value.trim().toLowerCase();
+      const filtered = currentRecords.filter(r => r.apt.toLowerCase().includes(q) || r.dong.toLowerCase().includes(q));
+
+      document.getElementById('statCount').textContent = `${filtered.length.toLocaleString()}건`;
+      if (filtered.length > 0) {
+        const prices = filtered.map(r => r.price);
+        const avg = Math.round(prices.reduce((a, b) => a + b, 0) / prices.length);
+        document.getElementById('statAvg').textContent = formatPrice(avg);
+        document.getElementById('statMax').textContent = formatPrice(Math.max(...prices));
+      } else {
+        document.getElementById('statAvg').textContent = '-';
+        document.getElementById('statMax').textContent = '-';
+      }
+
+      const tbody = document.getElementById('tableBody');
+      if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="empty">조건에 맞는 거래 내역이 없습니다.</td></tr>`;
+      } else {
+        tbody.innerHTML = filtered.slice(0, 200).map(r => `
+          <tr>
+            <td>${r.date}</td><td>${r.dong}</td><td><strong>${r.apt}</strong></td>
+            <td>${r.area}㎡</td><td>${r.floor}층</td><td class="price">${formatPrice(r.price)}</td>
+          </tr>
+        `).join('');
+      }
+      renderChart(filtered);
+    }
+
+    function renderChart(list) {
+      const byDate = {};
+      list.forEach(r => {
+        if (!byDate[r.date]) byDate[r.date] = [];
+        byDate[r.date].push(r.price);
+      });
+      const labels = Object.keys(byDate).sort();
+      const avgs = labels.map(d => Math.round(byDate[d].reduce((a, b) => a + b, 0) / byDate[d].length));
+
+      if (chartInstance) chartInstance.destroy();
+      chartInstance = new Chart(document.getElementById('priceChart'), {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [{ label: '일별 평균 거래가(만원)', data: avgs, borderColor: '#eab308', backgroundColor: 'rgba(234,179,8,0.1)', fill: true, tension: 0.3 }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { labels: { color: '#f8fafc' } } },
+          scales: {
+            x: { ticks: { color: '#94a3b8' }, grid: { color: '#334155' } },
+            y: { ticks: { color: '#94a3b8' }, grid: { color: '#334155' } }
+          }
+        }
+      });
+    }
+    init();
+  </script>
+</body>
+</html>
